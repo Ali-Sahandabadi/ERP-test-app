@@ -1,0 +1,8 @@
+version: 1
+toolchain: node
+commands:
+  test: {run: [node, --test, "test/*.test.js"]}
+preview:
+  kind: none
+ci:
+  provider: none
