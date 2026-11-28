@@ -1,0 +1,105 @@
+# CI/CD pipeline written by an ERP EYE CI bootstrap mission (AI-prepared, from a
+# template; the commands are those of .erpeye/mission.yml). It belongs to the company
+# and keeps working without ERP EYE. Review it like any change to CI configuration;
+# pinning the actions below to commit SHAs is recommended.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: test
+        run: "node --test 'test/*.test.js'"
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  code-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: github/codeql-action/init@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          languages: javascript-typescript
+      - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+  dependency-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: dependency review
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+      - name: known vulnerabilities (OSV)
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: --recursive ./
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          format: cyclonedx-json
+          artifact-name: sbom.cdx.json
+  container:
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: build the container image
+        if: hashFiles('Dockerfile') != ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          push: false
+          tags: app:${{ github.sha }}
+  deploy-preview:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    needs: [test]
+    environment:
+      name: preview
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: deploy the preview
+        env:
+          DEPLOY_COMMAND: ${{ vars.DEPLOY_PREVIEW_COMMAND }}
+        run: |
+          if [ -z "$DEPLOY_COMMAND" ]; then echo "Set the repository variable DEPLOY_PREVIEW_COMMAND to deploy previews."; exit 0; fi
+          sh -c "$DEPLOY_COMMAND"
+  deploy-production:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: [test, secret-scan, dependency-scan]
+    # The production environment's required reviewers (Settings → Environments) are the
+    # platform's own approval: a second control ERP EYE cannot bypass.
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: deploy to production
+        env:
+          DEPLOY_COMMAND: ${{ vars.DEPLOY_PRODUCTION_COMMAND }}
+        run: |
+          if [ -z "$DEPLOY_COMMAND" ]; then echo "Set the repository variable DEPLOY_PRODUCTION_COMMAND to deploy."; exit 0; fi
+          sh -c "$DEPLOY_COMMAND"
